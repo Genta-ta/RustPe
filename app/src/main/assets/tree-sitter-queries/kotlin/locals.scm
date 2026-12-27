@@ -1,0 +1,12 @@
+(program) @local.scope
+(class_body) @local.scope.members
+(function_body) @local.scope
+(block) @local.scope
+(lambda_literal) @local.scope
+(when_body) @local.scope
+(for_statement) @local.scope
+(while_statement) @local.scope
+(do_while_statement) @local.scope
+(if_statement) @local.scope
+(try_statement) @local.scope
+(catch_block) @local.scope

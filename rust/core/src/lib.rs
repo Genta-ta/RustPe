@@ -2,18 +2,23 @@
 //!
 //! Seluruh method didaftarkan di `JNI_OnLoad` memakai `jni::native_method!`,
 //! sehingga aman dipanggil dari thread Kotlin maupun thread Rust.
+//! Method M1 mengembalikan envelope JSON `{"ok":true,"data":...}` atau
+//! `{"ok":false,"error":"..."}` agar error Rust tidak menabrak UI Kotlin.
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6};
 use jni::{jni_str, native_method, Env, JavaVM, NativeMethod};
+use serde_json::json;
 
-use rustpe_common::{config, init_config, Config};
+use rustpe_common::{config, init_config, Config, CoreError, Result};
 
 const BRIDGE_CLASS: &jni::strings::JNIStr = jni_str!("com/fc/rustpe/bridge/NativeCore");
-pub const CORE_VERSION: &str = "0.1.0-M0";
+pub const CORE_VERSION: &str = "0.1.0-M1";
+const MAX_EDITOR_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 static VM: OnceLock<JavaVM> = OnceLock::new();
 static READY: Mutex<bool> = Mutex::new(false);
@@ -34,7 +39,43 @@ const METHODS: &[NativeMethod<'static>] = &[
     native_method! {
         static fn native_shutdown(),
     },
+    native_method! {
+        static fn native_list_dir(path: JString) -> JString,
+    },
+    native_method! {
+        static fn native_read_text(path: JString) -> JString,
+    },
+    native_method! {
+        static fn native_write_text(path: JString, content: JString) -> JString,
+    },
+    native_method! {
+        static fn native_mkdir(path: JString) -> JString,
+    },
+    native_method! {
+        static fn native_highlight(path: JString, text: JString) -> JString,
+    },
+    native_method! {
+        static fn native_language_name(path: JString) -> JString,
+    },
 ];
+
+fn ok_json(data: serde_json::Value) -> String {
+    json!({ "ok": true, "data": data }).to_string()
+}
+
+fn err_json(err: &impl std::fmt::Display) -> String {
+    json!({ "ok": false, "error": err.to_string() }).to_string()
+}
+
+fn envelope<T: serde::Serialize>(res: Result<T>) -> String {
+    match res {
+        Ok(v) => match serde_json::to_value(v) {
+            Ok(value) => ok_json(value),
+            Err(e) => err_json(&e),
+        },
+        Err(e) => err_json(&e),
+    }
+}
 
 fn native_version<'local>(
     env: &mut Env<'local>,
@@ -59,10 +100,8 @@ fn native_init<'local>(
         Ok(cfg) => {
             let _ = std::fs::create_dir_all(cfg.scripts_dir());
             let _ = std::fs::create_dir_all(cfg.home_dir());
-            // M0 smoke check antar-crate; M1–M3 akan menggantikan ini dengan
-            // engine nyata (tree-sitter, PTY, transport LSP).
             let _ = rustpe_fs::list_dir(&cfg.files_dir);
-            let _ = rustpe_editor::EditorEngine::open("");
+            let _ = rustpe_editor::EditorEngine::open(None, "");
             let _ = rustpe_terminal::PtySession::new(cfg);
             let _ = rustpe_lsp::request(1, "initialize", None);
             let mut ready = READY.lock().unwrap();
@@ -88,7 +127,7 @@ fn native_status<'local>(
     env: &mut Env<'local>,
     _class: JClass<'local>,
 ) -> jni::errors::Result<JString<'local>> {
-    let status = serde_json::json!({
+    let status = json!({
         "package": rustpe_common::APP_PACKAGE,
         "version": CORE_VERSION,
         "ready": *READY.lock().unwrap(),
@@ -105,6 +144,84 @@ fn native_shutdown<'local>(
     let mut ready = READY.lock().unwrap();
     *ready = false;
     Ok(())
+}
+
+fn native_list_dir<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let path = path.try_to_string(env)?;
+    let result = rustpe_fs::list_dir(Path::new(&path));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_read_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let path = path.try_to_string(env)?;
+    let result = (|| -> Result<String> {
+        let p = Path::new(&path);
+        let meta = std::fs::metadata(p)?;
+        if meta.len() > MAX_EDITOR_FILE_BYTES {
+            return Err(CoreError::InvalidPath("file terlalu besar untuk editor (maks 4 MB)".into()));
+        }
+        rustpe_fs::read_text(p)
+    })();
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_write_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    content: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let path = path.try_to_string(env)?;
+    let content = content.try_to_string(env)?;
+    let result = rustpe_fs::write_text(Path::new(&path), &content);
+    JString::from_str(env, &envelope(result.map(|()| json!({ "written": content.len() }))))
+}
+
+fn native_mkdir<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let path = path.try_to_string(env)?;
+    let result = std::fs::create_dir_all(Path::new(&path))
+        .map(|()| json!({ "created": path }))
+        .map_err(CoreError::from);
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_highlight<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    text: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let path = path.try_to_string(env)?;
+    let text = text.try_to_string(env)?;
+    let engine = rustpe_editor::EditorEngine::open(Some(Path::new(&path)), text);
+    let result = engine.highlight_json().and_then(|s| {
+        serde_json::from_str::<serde_json::Value>(&s).map_err(CoreError::from)
+    });
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_language_name<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let path = path.try_to_string(env)?;
+    let name = rustpe_editor::Language::from_path(Path::new(&path))
+        .map(|l| l.id())
+        .unwrap_or("");
+    JString::from_str(env, name)
 }
 
 /// `JavaVM` diterima by-value sesuai konvensi JNI; representasi internalnya

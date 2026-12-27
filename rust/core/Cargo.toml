@@ -15,4 +15,5 @@ rustpe_editor.workspace = true
 rustpe_terminal.workspace = true
 rustpe_lsp.workspace = true
 jni.workspace = true
+serde.workspace = true
 serde_json.workspace = true
