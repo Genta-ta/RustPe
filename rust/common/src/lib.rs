@@ -47,6 +47,22 @@ impl Config {
     pub fn rootfs_dir(&self) -> PathBuf {
         self.files_dir.join("distros").join("rootfs")
     }
+
+    pub fn usr_dir(&self) -> PathBuf {
+        self.files_dir.join("usr")
+    }
+
+    pub fn proot_bin(&self) -> PathBuf {
+        self.usr_dir().join("bin").join("proot")
+    }
+
+    pub fn proot_lib_dir(&self) -> PathBuf {
+        self.usr_dir().join("lib")
+    }
+
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.files_dir.join("tmp")
+    }
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();

@@ -19,7 +19,7 @@ use serde_json::json;
 use rustpe_common::{config, init_config, Config, CoreError, Result};
 
 const BRIDGE_CLASS: &jni::strings::JNIStr = jni_str!("com/fc/rustpe/bridge/NativeCore");
-pub const CORE_VERSION: &str = "0.1.0-M1";
+pub const CORE_VERSION: &str = "0.1.0-M2";
 const MAX_EDITOR_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 static VM: OnceLock<JavaVM> = OnceLock::new();
@@ -58,6 +58,30 @@ const METHODS: &[NativeMethod<'static>] = &[
     },
     native_method! {
         fn native_language_name(path: JString) -> JString,
+    },
+    native_method! {
+        fn native_pty_spawn(cwd: JString, cols: jint, rows: jint) -> JString,
+    },
+    native_method! {
+        fn native_pty_write(id: jint, data: JString) -> JString,
+    },
+    native_method! {
+        fn native_pty_read(id: jint) -> JString,
+    },
+    native_method! {
+        fn native_pty_resize(id: jint, cols: jint, rows: jint) -> JString,
+    },
+    native_method! {
+        fn native_pty_close(id: jint) -> JString,
+    },
+    native_method! {
+        fn native_pty_status(id: jint) -> JString,
+    },
+    native_method! {
+        fn native_pty_list() -> JString,
+    },
+    native_method! {
+        fn native_rootfs_status() -> JString,
     },
 ];
 
@@ -102,9 +126,12 @@ fn native_init<'local>(
         Ok(cfg) => {
             let _ = std::fs::create_dir_all(cfg.scripts_dir());
             let _ = std::fs::create_dir_all(cfg.home_dir());
+            let _ = std::fs::create_dir_all(cfg.tmp_dir());
+            let _ = std::fs::create_dir_all(cfg.usr_dir().join("bin"));
+            let _ = std::fs::create_dir_all(cfg.proot_lib_dir());
             let _ = rustpe_fs::list_dir(&cfg.files_dir);
             let _ = rustpe_editor::EditorEngine::open(None, "");
-            let _ = rustpe_terminal::PtySession::new(cfg);
+            let _ = rustpe_terminal::rootfs_status(cfg);
             let _ = rustpe_lsp::request(1, "initialize", None);
             let mut ready = READY.lock().unwrap();
             *ready = true;
@@ -224,6 +251,94 @@ fn native_language_name<'local>(
         .map(|l| l.id())
         .unwrap_or("");
     JString::from_str(env, name)
+}
+
+fn dim(v: jint) -> u16 {
+    u16::try_from(v).unwrap_or(0)
+}
+
+fn native_pty_spawn<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    cwd: JString<'local>,
+    cols: jint,
+    rows: jint,
+) -> jni::errors::Result<JString<'local>> {
+    let cwd = cwd.try_to_string(env)?;
+    let result = (|| -> Result<rustpe_terminal::SessionInfo> {
+        let cfg = config()?;
+        let spec =
+            rustpe_terminal::default_spec(cfg, Some(Path::new(&cwd)), dim(cols), dim(rows));
+        rustpe_terminal::spawn_session(&spec)
+    })();
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_pty_write<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    id: jint,
+    data: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let data = data.try_to_string(env)?;
+    let result = rustpe_terminal::write_input(id as u32, &data)
+        .map(|written| json!({ "written": written }));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_pty_read<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    id: jint,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::take_output(id as u32)
+        .map(|output| json!({ "output": output }));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_pty_resize<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    id: jint,
+    cols: jint,
+    rows: jint,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::resize(id as u32, dim(cols), dim(rows));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_pty_close<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    id: jint,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::close_session(id as u32);
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_pty_status<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    id: jint,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::session_info(id as u32);
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_pty_list<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let result: Result<Vec<rustpe_terminal::SessionInfo>> = Ok(rustpe_terminal::list_sessions());
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_rootfs_status<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let result = config().map(|cfg| rustpe_terminal::rootfs_status(cfg));
+    JString::from_str(env, &envelope(result))
 }
 
 /// `JavaVM` diterima by-value sesuai konvensi JNI; representasi internalnya
