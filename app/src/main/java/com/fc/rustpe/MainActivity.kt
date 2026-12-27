@@ -81,7 +81,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#313244"))
         }
         pathLabel = TextView(this).apply {
-            textColor = Color.parseColor("#CDD6F4")
+            setTextColor(Color.parseColor("#CDD6F4"))
             textSize = 13f
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(topBar)
 
         infoLabel = TextView(this).apply {
-            textColor = Color.parseColor("#A6ADC8")
+            setTextColor(Color.parseColor("#A6ADC8"))
             textSize = 11f
             setPadding(12, 4, 12, 4)
             setBackgroundColor(Color.parseColor("#181825"))
@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         fileList = ListView(this).apply {
             adapter = listAdapter
             setBackgroundColor(Color.parseColor("#181825"))
-            dividerColor = Color.parseColor("#313244")
+            setDividerColor(Color.parseColor("#313244"))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.35f)
         }
         fileList.setOnItemClickListener { _, _, position, _ -> onFileClicked(position) }
