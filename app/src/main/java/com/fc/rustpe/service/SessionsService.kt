@@ -22,6 +22,7 @@ class SessionsService : Service() {
     private val binder = LocalBinder()
     private val channelId = "rustpe_sessions"
     private var ready = false
+    val rootfsInstaller = RootfsInstaller()
 
     inner class LocalBinder : Binder() {
         fun getService(): SessionsService = this@SessionsService
@@ -38,6 +39,8 @@ class SessionsService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         startForeground(1, notification())
         prepareAssets()
+        rootfsInstaller.listener = { state -> updateNotification(state.message) }
+        rootfsInstaller.ensureInstalled()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -54,16 +57,24 @@ class SessionsService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(): Notification =
+    private fun notification(text: String = "Terminal session aktif"): Notification =
         NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("RustPE")
-            .setContentText("Terminal session aktif")
+            .setContentText(text)
             .setOngoing(true)
             .build()
 
-    private fun updateNotification() {
-        getSystemService(NotificationManager::class.java).notify(1, notification())
+    private fun updateNotification(text: String? = null) {
+        val msg = text ?: when (rootfsInstaller.state.status) {
+            RootfsInstaller.Status.READY -> "Ubuntu rootfs siap"
+            RootfsInstaller.Status.DOWNLOADING,
+            RootfsInstaller.Status.VERIFYING,
+            RootfsInstaller.Status.EXTRACTING -> rootfsInstaller.state.message
+            RootfsInstaller.Status.FAILED -> "rootfs gagal, memakai Android shell"
+            else -> "Terminal session aktif"
+        }
+        getSystemService(NotificationManager::class.java).notify(1, notification(msg))
     }
 
     /** Salin `proot` + `libtalloc.so.2` dari APK ke `filesDir/usr` sekali saja. */
@@ -92,6 +103,10 @@ class SessionsService : Service() {
     }
 
     fun rootfsStatus(): NativeCore.RootfsStatus = NativeCore.rootfsStatus()
+
+    fun installState(): RootfsInstaller.State = rootfsInstaller.state
+
+    fun retryRootfsInstall() = rootfsInstaller.retry()
 
     fun createSession(cwd: String, cols: Int = 80, rows: Int = 24): NativeCore.PtySessionInfo {
         prepareAssets()

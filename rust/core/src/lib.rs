@@ -83,6 +83,15 @@ const METHODS: &[NativeMethod<'static>] = &[
     native_method! {
         fn native_rootfs_status() -> JString,
     },
+    native_method! {
+        fn native_rootfs_install_info() -> JString,
+    },
+    native_method! {
+        fn native_rootfs_verify(archive: JString) -> JString,
+    },
+    native_method! {
+        fn native_rootfs_install(archive: JString) -> JString,
+    },
 ];
 
 fn ok_json(data: serde_json::Value) -> String {
@@ -338,6 +347,37 @@ fn native_rootfs_status<'local>(
     _this: JObject<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     let result = config().map(|cfg| rustpe_terminal::rootfs_status(cfg));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_rootfs_install_info<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let result = config().map(|cfg| rustpe_terminal::install_info(cfg));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_rootfs_verify<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    archive: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let archive = archive.try_to_string(env)?;
+    let result = rustpe_terminal::verify_archive(Path::new(&archive))
+        .map(|()| json!({ "verified": true, "sha256": rustpe_terminal::UBUNTU_ROOTFS_SHA256 }));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_rootfs_install<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    archive: JString<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let archive = archive.try_to_string(env)?;
+    let result = config().and_then(|cfg| {
+        rustpe_terminal::install_rootfs(cfg, Path::new(&archive))
+    });
     JString::from_str(env, &envelope(result))
 }
 

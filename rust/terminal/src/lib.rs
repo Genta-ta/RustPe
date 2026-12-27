@@ -13,10 +13,12 @@ use libc::{
 };
 use rustpe_common::{Config, CoreError, Result};
 use serde::Serialize;
+use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -78,7 +80,7 @@ pub fn default_spec(cfg: &Config, cwd: Option<&Path>, cols: u16, rows: u16) -> S
 
     let mut env = base_env(cfg, cols, rows);
     let proot = cfg.proot_bin();
-    let has_rootfs = cfg.rootfs_dir().join("etc/passwd").is_file();
+    let has_rootfs = rootfs_installed(cfg);
 
     if has_rootfs && proot.is_file() {
         let rootfs = cfg.rootfs_dir();
@@ -89,6 +91,10 @@ pub fn default_spec(cfg: &Config, cwd: Option<&Path>, cols: u16, rows: u16) -> S
         env.push((
             "LD_LIBRARY_PATH".into(),
             cfg.proot_lib_dir().display().to_string(),
+        ));
+        env.push((
+            "PROOT_L2S_DIR".into(),
+            rootfs.join(".l2s").display().to_string(),
         ));
         env.push(("ROOTFS".into(), rootfs.display().to_string()));
 
@@ -111,13 +117,28 @@ pub fn default_spec(cfg: &Config, cwd: Option<&Path>, cols: u16, rows: u16) -> S
             "--bind=/sys".into(),
             format!("--bind={}:/dev/shm", tmp.display()),
             format!("--bind={}", cfg.files_dir.display()),
-            "--bind=/storage/emulated/0:/sdcard".into(),
-            "--bind=/storage/emulated/0".into(),
         ];
+        if Path::new("/storage/emulated/0").is_dir() {
+            args.push("--bind=/storage/emulated/0:/sdcard".into());
+            args.push("--bind=/storage/emulated/0".into());
+        }
         for mnt in ["/apex", "/system", "/vendor", "/product"] {
             if Path::new(mnt).is_dir() {
                 args.push(format!("--bind={mnt}"));
             }
+        }
+        // `/usr/bin/env -i` membersihkan LD_LIBRARY_PATH / PROOT_TMP_DIR milik
+        // proot sebelum menjalankan bash di rootfs (pola AndroidPE).
+        args.push("/usr/bin/env".into());
+        args.push("-i".into());
+        for (k, v) in &env {
+            if matches!(
+                k.as_str(),
+                "PROOT_TMP_DIR" | "LD_LIBRARY_PATH" | "PROOT_L2S_DIR"
+            ) {
+                continue;
+            }
+            args.push(format!("{k}={v}"));
         }
         args.push("/bin/bash".into());
         args.push("--login".into());
@@ -159,7 +180,7 @@ fn base_env(cfg: &Config, cols: u16, rows: u16) -> Vec<(String, String)> {
                 || k == "DEX2OATBOOTCLASSPATH"
         })
         .collect();
-    let path = if cfg.rootfs_dir().join("etc/passwd").is_file() {
+    let path = if rootfs_installed(cfg) {
         format!(
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin:{}",
             cfg.scripts_dir().display()
@@ -520,12 +541,146 @@ pub fn rootfs_status(cfg: &Config) -> serde_json::Value {
     let proot = cfg.proot_bin();
     serde_json::json!({
         "rootfs": rootfs.display().to_string(),
-        "rootfs_ready": rootfs.join("etc/passwd").is_file(),
+        "rootfs_ready": rootfs_installed(cfg),
         "proot": proot.display().to_string(),
         "proot_ready": proot.is_file(),
-        "use_proot": rootfs.join("etc/passwd").is_file() && proot.is_file(),
+        "use_proot": rootfs_installed(cfg) && proot.is_file(),
         "fallback_shell": "/system/bin/sh",
     })
+}
+
+/// Rootfs Ubuntu arm64 yang dipakai AndroidPE, dipin (URL + SHA-256 + ukuran)
+/// agar instalasi otomatis tidak pernah mengunduh artefak yang tidak terverifikasi.
+pub const UBUNTU_ROOTFS_URL: &str = "https://github.com/jkasdbt/AndroidPE-Packages/releases/download/rootfs/ubuntu-arm64.tar.gz";
+pub const UBUNTU_ROOTFS_SHA256: &str =
+    "7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048";
+pub const UBUNTU_ROOTFS_BYTES: u64 = 29_865_086;
+
+pub fn install_info(cfg: &Config) -> serde_json::Value {
+    serde_json::json!({
+        "url": UBUNTU_ROOTFS_URL,
+        "sha256": UBUNTU_ROOTFS_SHA256,
+        "size": UBUNTU_ROOTFS_BYTES,
+        "archive": cfg.tmp_dir().join("download").join("ubuntu-arm64.tar.gz").display().to_string(),
+        "rootfs": cfg.rootfs_dir().display().to_string(),
+        "installed": rootfs_installed(cfg),
+    })
+}
+
+pub fn rootfs_installed(cfg: &Config) -> bool {
+    cfg.rootfs_dir().join("etc/passwd").is_file()
+        && cfg.rootfs_dir().join("usr/bin/bash").is_file()
+}
+
+/// Verifikasi ukuran dan SHA-256 arsip sebelum ekstraksi.
+pub fn verify_archive(path: &Path) -> Result<()> {
+    let meta = fs::metadata(path)?;
+    if meta.len() != UBUNTU_ROOTFS_BYTES {
+        return Err(CoreError::InvalidPath(format!(
+            "ukuran rootfs tidak cocok: {} (expected {UBUNTU_ROOTFS_BYTES})",
+            meta.len()
+        )));
+    }
+    let mut f = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    if digest != UBUNTU_ROOTFS_SHA256 {
+        return Err(CoreError::InvalidPath("SHA-256 rootfs tidak cocok".into()));
+    }
+    Ok(())
+}
+
+/// Ekstrak arsip terverifikasi ke staging lalu swap atomik ke `distros/rootfs`.
+pub fn install_rootfs(cfg: &Config, archive: &Path) -> Result<serde_json::Value> {
+    verify_archive(archive)?;
+    let distros = cfg.files_dir.join("distros");
+    let stage = distros.join(".rootfs_stage");
+    let old = distros.join(".rootfs_old");
+    let target = cfg.rootfs_dir();
+    fs::create_dir_all(&distros)?;
+    if stage.exists() {
+        fs::remove_dir_all(&stage)?;
+    }
+    fs::create_dir_all(&stage)?;
+
+    let gz = GzDecoder::new(fs::File::open(archive)?);
+    let mut tar = tar::Archive::new(gz);
+    for entry in tar.entries().map_err(CoreError::Io)? {
+        let mut entry = entry.map_err(CoreError::Io)?;
+        let rel = entry.path().map_err(CoreError::Io)?.into_owned();
+        let path = rel.display().to_string();
+        if entry.header().entry_type() == tar::EntryType::Link {
+            // Android menolak hardlink di app-private storage; salin isinya.
+            let link = entry
+                .link_name()
+                .map_err(CoreError::Io)?
+                .unwrap_or_default()
+                .into_owned();
+            if link.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err(CoreError::InvalidPath(format!("hardlink tidak aman: {path}")));
+            }
+            fs::copy(stage.join(&link), stage.join(&rel)).map_err(|e| {
+                CoreError::InvalidPath(format!("salin hardlink {path} ← {}: {e}", link.display()))
+            })?;
+        } else {
+            entry
+                .unpack_in(&stage)
+                .map_err(|e| CoreError::InvalidPath(format!("ekstrak {path}: {e:?}")))?;
+        }
+    }
+
+    // Konfigurasi dasar agar proot + bash dapat langsung dipakai.
+    fs::create_dir_all(stage.join("tmp")).ok();
+    fs::set_permissions(
+        stage.join("tmp"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o1777),
+    )
+    .ok();
+    fs::create_dir_all(stage.join("root")).ok();
+    fs::create_dir_all(stage.join("dev/shm")).ok();
+    fs::write(stage.join("etc/hostname"), "rustpe\n").ok();
+    fs::write(
+        stage.join("etc/resolv.conf"),
+        "nameserver 8.8.8.8\nnameserver 1.1.1.1\n",
+    )
+    .ok();
+    fs::write(
+        stage.join("etc/hosts"),
+        "127.0.0.1   localhost\n127.0.1.1   rustpe\n::1         localhost ip6-localhost ip6-loopback\n",
+    )
+    .ok();
+
+    if !stage.join("etc/passwd").is_file() || !stage.join("usr/bin/bash").is_file() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(CoreError::InvalidPath("rootfs tidak memiliki etc/passwd atau usr/bin/bash".into()));
+    }
+
+    // Swap atomik: rootfs lama dipindah dulu, stage menjadi rootfs aktif.
+    if old.exists() {
+        let _ = fs::remove_dir_all(&old);
+    }
+    if target.exists() {
+        if let Err(e) = fs::rename(&target, &old) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(CoreError::Io(e));
+        }
+    }
+    if let Err(e) = fs::rename(&stage, &target) {
+        if old.exists() {
+            let _ = fs::rename(&old, &target);
+        }
+        return Err(CoreError::Io(e));
+    }
+    let _ = fs::remove_dir_all(&old);
+    Ok(rootfs_status(cfg))
 }
 
 #[cfg(test)]
@@ -610,5 +765,36 @@ mod tests {
         }
         assert!(collected.contains("PTYROUNDTRIP"), "output: {collected:?}");
         close_session(info.id).unwrap();
+    }
+
+    #[test]
+    fn install_info_contains_pinned_rootfs() {
+        let cfg = Config::new("/data/local/tmp/rustpe-test-info");
+        let info = install_info(&cfg);
+        assert_eq!(info["sha256"], UBUNTU_ROOTFS_SHA256);
+        assert_eq!(info["size"], UBUNTU_ROOTFS_BYTES);
+        assert!(info["url"].as_str().unwrap().starts_with("https://"));
+        assert_eq!(info["installed"], false);
+    }
+
+    /// Uji ekstraksi nyata bila arsip tersedia di lingkungan lokal (di-skip di CI).
+    #[test]
+    fn extracts_pinned_rootfs_when_archive_available() {
+        let Ok(archive) = std::env::var("RUSTPE_ROOTFS_ARCHIVE") else {
+            return;
+        };
+        let archive = Path::new(&archive);
+        if !archive.is_file() {
+            return;
+        }
+        verify_archive(archive).expect("SHA-256 pinned cocok");
+        let base = std::env::var("RUSTPE_ROOTFS_TEST_DIR")
+            .unwrap_or_else(|_| "/data/local/tmp/rustpe-test-extract".into());
+        let cfg = Config::new(&base);
+        let status = install_rootfs(&cfg, archive).expect("ekstraksi rootfs");
+        assert_eq!(status["rootfs_ready"], true);
+        assert!(cfg.rootfs_dir().join("bin/bash").is_file());
+        assert!(cfg.rootfs_dir().join("etc/passwd").is_file());
+        assert_eq!(fs::read_to_string(cfg.rootfs_dir().join("etc/hostname")).unwrap(), "rustpe\n");
     }
 }

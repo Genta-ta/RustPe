@@ -35,6 +35,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import com.fc.rustpe.bridge.NativeCore
+import com.fc.rustpe.service.RootfsInstaller
 import com.fc.rustpe.service.SessionsService
 import java.io.File
 
@@ -86,6 +87,8 @@ class MainActivity : AppCompatActivity() {
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             sessions = (binder as? SessionsService.LocalBinder)?.getService()
+            sessions?.rootfsInstaller?.listener = ::onInstallState
+            onInstallState(sessions?.installState() ?: RootfsInstaller.State(RootfsInstaller.Status.IDLE))
             updateTerminalStatus()
             if (terminalMode) ensureSession()
         }
@@ -339,11 +342,37 @@ class MainActivity : AppCompatActivity() {
         pathLabel.text = if (on) "terminal" else currentDir.absolutePath
         updateTerminalStatus()
         if (on) {
+            if (sessions?.installState()?.status == RootfsInstaller.Status.FAILED) {
+                sessions?.retryRootfsInstall()
+            }
             mainHandler.removeCallbacks(terminalPoll)
             mainHandler.post(terminalPoll)
             ensureSession()
         } else {
             mainHandler.removeCallbacks(terminalPoll)
+        }
+    }
+
+    private fun onInstallState(state: RootfsInstaller.State) {
+        runOnUiThread {
+            updateTerminalStatus()
+            when (state.status) {
+                RootfsInstaller.Status.READY -> {
+                    // Session fallback ditutup dan dibuka ulang agar langsung masuk Ubuntu bash.
+                    val svc = sessions
+                    val id = activeSessionId
+                    if (terminalMode && svc != null && id != null) {
+                        val info = runCatching { svc.status(id) }.getOrNull()
+                        if (info != null && !info.rootfs) {
+                            runCatching { svc.close(id) }
+                            activeSessionId = null
+                            ensureSession()
+                        }
+                    }
+                }
+                RootfsInstaller.Status.FAILED -> toast("Rootfs Ubuntu gagal: ${state.message}")
+                else -> {}
+            }
         }
     }
 
@@ -354,11 +383,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val st = runCatching { svc.rootfsStatus() }.getOrNull()
+        val inst = runCatching { svc.installState() }
+            .getOrDefault(RootfsInstaller.State(RootfsInstaller.Status.IDLE))
         val mode = when {
             st == null -> "status tidak tersedia"
-            st.useProot -> "proot + rootfs aktif"
+            st.useProot -> "proot + Ubuntu rootfs aktif"
             st.rootfsReady -> "rootfs ada, proot belum tersedia"
-            else -> "rootfs belum terpasang → /system/bin/sh (Android shell)"
+            inst.status == RootfsInstaller.Status.DOWNLOADING -> inst.message
+            inst.status == RootfsInstaller.Status.VERIFYING -> "Ubuntu rootfs: verifikasi SHA-256..."
+            inst.status == RootfsInstaller.Status.EXTRACTING -> "Ubuntu rootfs: memasang..."
+            inst.status == RootfsInstaller.Status.FAILED -> "rootfs gagal (${inst.message}) → Android shell"
+            else -> "menyiapkan Ubuntu rootfs... → /system/bin/sh"
         }
         termStatus.text = "session=${activeSessionId ?: "-"}  |  $mode"
     }

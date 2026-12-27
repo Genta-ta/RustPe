@@ -38,6 +38,9 @@ object NativeCore {
     external fun nativePtyStatus(id: Int): String
     external fun nativePtyList(): String
     external fun nativeRootfsStatus(): String
+    external fun nativeRootfsInstallInfo(): String
+    external fun nativeRootfsVerify(archive: String): String
+    external fun nativeRootfsInstall(archive: String): String
 
     data class FsEntry(val path: String, val isDir: Boolean, val size: Long) {
         val name: String get() = path.substringAfterLast('/').ifEmpty { path }
@@ -65,6 +68,15 @@ object NativeCore {
         val prootReady: Boolean,
         val useProot: Boolean,
         val fallbackShell: String,
+    )
+
+    data class RootfsInstallInfo(
+        val url: String,
+        val sha256: String,
+        val size: Long,
+        val archive: String,
+        val rootfs: String,
+        val installed: Boolean,
     )
 
     class CoreException(message: String) : RuntimeException(message)
@@ -158,6 +170,33 @@ object NativeCore {
 
     fun rootfsStatus(): RootfsStatus {
         val o = unwrap(nativeRootfsStatus()) as JSONObject
+        return RootfsStatus(
+            rootfs = o.getString("rootfs"),
+            rootfsReady = o.getBoolean("rootfs_ready"),
+            proot = o.getString("proot"),
+            prootReady = o.getBoolean("proot_ready"),
+            useProot = o.getBoolean("use_proot"),
+            fallbackShell = o.getString("fallback_shell"),
+        )
+    }
+
+    fun rootfsInstallInfo(): RootfsInstallInfo {
+        val o = unwrap(nativeRootfsInstallInfo()) as JSONObject
+        return RootfsInstallInfo(
+            url = o.getString("url"),
+            sha256 = o.getString("sha256"),
+            size = o.getLong("size"),
+            archive = o.getString("archive"),
+            rootfs = o.getString("rootfs"),
+            installed = o.getBoolean("installed"),
+        )
+    }
+
+    fun rootfsVerify(archive: String): Boolean =
+        (unwrap(nativeRootfsVerify(archive)) as JSONObject).getBoolean("verified")
+
+    fun rootfsInstall(archive: String): RootfsStatus {
+        val o = unwrap(nativeRootfsInstall(archive)) as JSONObject
         return RootfsStatus(
             rootfs = o.getString("rootfs"),
             rootfsReady = o.getBoolean("rootfs_ready"),
