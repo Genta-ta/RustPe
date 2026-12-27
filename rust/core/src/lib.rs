@@ -2,6 +2,8 @@
 //!
 //! Seluruh method didaftarkan di `JNI_OnLoad` memakai `jni::native_method!`,
 //! sehingga aman dipanggil dari thread Kotlin maupun thread Rust.
+//! `NativeCore` adalah `object` Kotlin, jadi semua native method adalah
+//! instance method (menerima `JObject` `this` = `NativeCore.INSTANCE`).
 //! Method M1 mengembalikan envelope JSON `{"ok":true,"data":...}` atau
 //! `{"ok":false,"error":"..."}` agar error Rust tidak menabrak UI Kotlin.
 
@@ -9,7 +11,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use jni::objects::{JClass, JString};
+use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jint, JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6};
 use jni::{jni_str, native_method, Env, JavaVM, NativeMethod};
 use serde_json::json;
@@ -25,37 +27,37 @@ static READY: Mutex<bool> = Mutex::new(false);
 
 const METHODS: &[NativeMethod<'static>] = &[
     native_method! {
-        static fn native_version() -> JString,
+        fn native_version() -> JString,
     },
     native_method! {
-        static fn native_init(files_dir: JString) -> jboolean,
+        fn native_init(files_dir: JString) -> jboolean,
     },
     native_method! {
-        static fn native_is_ready() -> jboolean,
+        fn native_is_ready() -> jboolean,
     },
     native_method! {
-        static fn native_status() -> JString,
+        fn native_status() -> JString,
     },
     native_method! {
-        static fn native_shutdown(),
+        fn native_shutdown(),
     },
     native_method! {
-        static fn native_list_dir(path: JString) -> JString,
+        fn native_list_dir(path: JString) -> JString,
     },
     native_method! {
-        static fn native_read_text(path: JString) -> JString,
+        fn native_read_text(path: JString) -> JString,
     },
     native_method! {
-        static fn native_write_text(path: JString, content: JString) -> JString,
+        fn native_write_text(path: JString, content: JString) -> JString,
     },
     native_method! {
-        static fn native_mkdir(path: JString) -> JString,
+        fn native_mkdir(path: JString) -> JString,
     },
     native_method! {
-        static fn native_highlight(path: JString, text: JString) -> JString,
+        fn native_highlight(path: JString, text: JString) -> JString,
     },
     native_method! {
-        static fn native_language_name(path: JString) -> JString,
+        fn native_language_name(path: JString) -> JString,
     },
 ];
 
@@ -79,7 +81,7 @@ fn envelope<T: serde::Serialize>(res: Result<T>) -> String {
 
 fn native_version<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     JString::from_str(
         env,
@@ -89,7 +91,7 @@ fn native_version<'local>(
 
 fn native_init<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     files_dir: JString<'local>,
 ) -> jni::errors::Result<jboolean> {
     let path = files_dir.try_to_string(env)?;
@@ -114,7 +116,7 @@ fn native_init<'local>(
 
 fn native_is_ready<'local>(
     _env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
 ) -> jni::errors::Result<jboolean> {
     Ok(if *READY.lock().unwrap() {
         JNI_TRUE
@@ -125,7 +127,7 @@ fn native_is_ready<'local>(
 
 fn native_status<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     let status = json!({
         "package": rustpe_common::APP_PACKAGE,
@@ -139,7 +141,7 @@ fn native_status<'local>(
 
 fn native_shutdown<'local>(
     _env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
 ) -> jni::errors::Result<()> {
     let mut ready = READY.lock().unwrap();
     *ready = false;
@@ -148,7 +150,7 @@ fn native_shutdown<'local>(
 
 fn native_list_dir<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     path: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     let path = path.try_to_string(env)?;
@@ -158,7 +160,7 @@ fn native_list_dir<'local>(
 
 fn native_read_text<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     path: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     let path = path.try_to_string(env)?;
@@ -175,7 +177,7 @@ fn native_read_text<'local>(
 
 fn native_write_text<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     path: JString<'local>,
     content: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
@@ -187,7 +189,7 @@ fn native_write_text<'local>(
 
 fn native_mkdir<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     path: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     let path = path.try_to_string(env)?;
@@ -199,7 +201,7 @@ fn native_mkdir<'local>(
 
 fn native_highlight<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     path: JString<'local>,
     text: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
@@ -214,7 +216,7 @@ fn native_highlight<'local>(
 
 fn native_language_name<'local>(
     env: &mut Env<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     path: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
     let path = path.try_to_string(env)?;
