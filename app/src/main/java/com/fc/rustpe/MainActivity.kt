@@ -225,6 +225,9 @@ class MainActivity : AppCompatActivity() {
 
         infoLabel.text = "${NativeCore.version}  |  ready=${NativeCore.isReady}"
         navigate(rootDir)
+        if (intent.getBooleanExtra("auto_term", false)) {
+            setTerminalMode(true)
+        }
         bindService(Intent(this, SessionsService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
