@@ -3,6 +3,7 @@ package com.fc.rustpe
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -116,7 +117,8 @@ class MainActivity : AppCompatActivity() {
         fileList = ListView(this).apply {
             adapter = listAdapter
             setBackgroundColor(Color.parseColor("#181825"))
-            setDividerColor(Color.parseColor("#313244"))
+            divider = ColorDrawable(Color.parseColor("#313244"))
+            dividerHeight = 1
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.35f)
         }
         fileList.setOnItemClickListener { _, _, position, _ -> onFileClicked(position) }
