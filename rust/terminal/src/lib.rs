@@ -570,4 +570,45 @@ mod tests {
         assert!(collected.contains("rustpe-pty-ok"), "output: {collected:?}");
         close_session(info.id).unwrap();
     }
+
+    #[test]
+    fn interactive_shell_roundtrip() {
+        let cfg = Config::new("/data/local/tmp/rustpe-test-pty-roundtrip");
+        let _ = fs::create_dir_all(cfg.home_dir());
+        let env = base_env(&cfg, 80, 24);
+        let spec = SpawnSpec {
+            program: "/system/bin/sh".into(),
+            args: vec!["-i".into()],
+            env,
+            cwd: cfg.home_dir(),
+            cols: 80,
+            rows: 24,
+            rootfs: false,
+        };
+        let info = spawn_session(&spec).expect("spawn interactive shell");
+        let start = Instant::now();
+        let mut prompt_out = String::new();
+        let mut got_prompt = false;
+        while start.elapsed() < Duration::from_secs(3) {
+            prompt_out.push_str(&take_output(info.id).unwrap());
+            if !prompt_out.is_empty() {
+                got_prompt = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(got_prompt, "prompt tidak muncul: {prompt_out:?}");
+        write_input(info.id, "printf PTYROUNDTRIP\\n\n").unwrap();
+        let mut collected = String::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            collected.push_str(&take_output(info.id).unwrap());
+            if collected.contains("PTYROUNDTRIP") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(collected.contains("PTYROUNDTRIP"), "output: {collected:?}");
+        close_session(info.id).unwrap();
+    }
 }
