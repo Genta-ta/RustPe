@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "common",
+    "fs",
+    "editor",
+    "terminal",
+    "lsp",
+    "core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+rustpe_common = { path = "common" }
+rustpe_fs = { path = "fs" }
+rustpe_editor = { path = "editor" }
+rustpe_terminal = { path = "terminal" }
+rustpe_lsp = { path = "lsp" }
+jni = "0.22.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+walkdir = "2"

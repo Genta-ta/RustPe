@@ -1,0 +1,18 @@
+[package]
+name = "rustpe_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rustpe_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustpe_common.workspace = true
+rustpe_fs.workspace = true
+rustpe_editor.workspace = true
+rustpe_terminal.workspace = true
+rustpe_lsp.workspace = true
+jni.workspace = true
+serde_json.workspace = true
