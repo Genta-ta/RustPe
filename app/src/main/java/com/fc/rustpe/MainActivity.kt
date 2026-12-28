@@ -1,5 +1,7 @@
 package com.fc.rustpe
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -35,13 +37,13 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import com.fc.rustpe.bridge.NativeCore
-import com.fc.rustpe.service.RootfsInstaller
 import com.fc.rustpe.service.SessionsService
 import java.io.File
 
 /**
  * M1: explorer filesystem + code editor dengan syntax highlighting tree-sitter.
- * M2: panel terminal yang terhubung ke `SessionsService` (PTY + proot di Rust).
+ * M2: panel terminal yang mencerminkan 1 sesi live Termux lewat socket loopback
+ *     di `SessionsService` (Rust), tanpa proot/root/penyalinan filesystem.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var pathLabel: TextView
@@ -68,9 +70,10 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val highlightRunnable = Runnable { applyHighlight() }
 
-    // Terminal state
+    // Terminal state (mirror 1 sesi Termux)
     private var sessions: SessionsService? = null
-    private var activeSessionId: Int? = null
+    private var wasConnected = false
+    private var shownCommand = ""
     private var terminalMode = false
     private val termLines = ArrayList<SpannableStringBuilder>()
     private var termCurrent = SpannableStringBuilder()
@@ -87,10 +90,8 @@ class MainActivity : AppCompatActivity() {
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             sessions = (binder as? SessionsService.LocalBinder)?.getService()
-            sessions?.rootfsInstaller?.listener = ::onInstallState
-            onInstallState(sessions?.installState() ?: RootfsInstaller.State(RootfsInstaller.Status.IDLE))
             updateTerminalStatus()
-            if (terminalMode) ensureSession()
+            if (terminalMode) ensureMirror()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -299,8 +300,9 @@ class MainActivity : AppCompatActivity() {
         inputRow.addView(button("Enter") { sendTerminalInput() })
         inputRow.addView(button("^C") { sendTerminalText("\u0003") })
         inputRow.addView(button("Tab") { sendTerminalText("\t") })
-        inputRow.addView(button("New") { newTerminalSession() })
-        inputRow.addView(button("Close") { closeTerminalSession() })
+        inputRow.addView(button("Cmd") { copyMirrorCommand() })
+        inputRow.addView(button("Script") { copyMirrorScript() })
+        inputRow.addView(button("Reset") { restartMirror() })
         panel.addView(inputRow)
         return panel
     }
@@ -342,37 +344,11 @@ class MainActivity : AppCompatActivity() {
         pathLabel.text = if (on) "terminal" else currentDir.absolutePath
         updateTerminalStatus()
         if (on) {
-            if (sessions?.installState()?.status == RootfsInstaller.Status.FAILED) {
-                sessions?.retryRootfsInstall()
-            }
             mainHandler.removeCallbacks(terminalPoll)
             mainHandler.post(terminalPoll)
-            ensureSession()
+            ensureMirror()
         } else {
             mainHandler.removeCallbacks(terminalPoll)
-        }
-    }
-
-    private fun onInstallState(state: RootfsInstaller.State) {
-        runOnUiThread {
-            updateTerminalStatus()
-            when (state.status) {
-                RootfsInstaller.Status.READY -> {
-                    // Session fallback ditutup dan dibuka ulang agar langsung masuk Ubuntu bash.
-                    val svc = sessions
-                    val id = activeSessionId
-                    if (terminalMode && svc != null && id != null) {
-                        val info = runCatching { svc.status(id) }.getOrNull()
-                        if (info != null && !info.rootfs) {
-                            runCatching { svc.close(id) }
-                            activeSessionId = null
-                            ensureSession()
-                        }
-                    }
-                }
-                RootfsInstaller.Status.FAILED -> toast("Rootfs Ubuntu gagal: ${state.message}")
-                else -> {}
-            }
         }
     }
 
@@ -382,58 +358,78 @@ class MainActivity : AppCompatActivity() {
             termStatus.text = "Menghubungkan ke SessionsService..."
             return
         }
-        val st = runCatching { svc.rootfsStatus() }.getOrNull()
-        val inst = runCatching { svc.installState() }
-            .getOrDefault(RootfsInstaller.State(RootfsInstaller.Status.IDLE))
-        val mode = when {
-            st == null -> "status tidak tersedia"
-            st.useProot -> "proot + Ubuntu rootfs aktif"
-            st.rootfsReady -> "rootfs ada, proot belum tersedia"
-            inst.status == RootfsInstaller.Status.DOWNLOADING -> inst.message
-            inst.status == RootfsInstaller.Status.VERIFYING -> "Ubuntu rootfs: verifikasi SHA-256..."
-            inst.status == RootfsInstaller.Status.EXTRACTING -> "Ubuntu rootfs: memasang..."
-            inst.status == RootfsInstaller.Status.FAILED -> "rootfs gagal (${inst.message}) → Android shell"
-            else -> "menyiapkan Ubuntu rootfs... → /system/bin/sh"
+        val info = runCatching { svc.mirrorStatus() }.getOrNull()
+        termStatus.text = when {
+            info == null -> "Mirror belum siap"
+            info.connected -> "Mirror Termux aktif · 1 sesi (${info.cols}x${info.rows})"
+            else -> "Menunggu Termux · port ${info.port} (tombol Cmd = salin perintah)"
         }
-        termStatus.text = "session=${activeSessionId ?: "-"}  |  $mode"
     }
 
-    private fun ensureSession() {
+    /** Tampilkan perintah siap tempel sekali per port/token, atau saat terputus. */
+    private fun ensureMirror() {
         val svc = sessions ?: return
-        val id = activeSessionId
-        if (id != null && runCatching { svc.status(id).running }.getOrDefault(false)) return
-        try {
-            val info = svc.createSession(filesDir.absolutePath, 80, 24)
-            activeSessionId = info.id
-            appendTerminalText("\r\n[RustPE PTY #${info.id} pid=${info.pid} rootfs=${info.rootfs}]\r\n")
+        val info = runCatching { svc.mirrorStatus() }.getOrNull() ?: return
+        if (info.connected) {
+            if (!wasConnected) {
+                appendTerminalText("\r\n[Mirror Termux tersambung · 1 sesi live]\r\n")
+            }
+            wasConnected = true
+            shownCommand = ""
             updateTerminalStatus()
-        } catch (e: Exception) {
-            appendTerminalText("\r\n[gagal membuka PTY: ${e.message}]\r\n")
-            toast("Gagal membuka PTY: ${e.message}")
+            return
         }
-    }
-
-    private fun newTerminalSession() {
-        val svc = sessions ?: return
-        try {
-            val info = svc.createSession(filesDir.absolutePath, 80, 24)
-            activeSessionId = info.id
-            appendTerminalText("\r\n[RustPE PTY #${info.id} pid=${info.pid} rootfs=${info.rootfs}]\r\n")
-            updateTerminalStatus()
-        } catch (e: Exception) {
-            toast("Gagal membuat session: ${e.message}")
+        if (wasConnected) {
+            appendTerminalText("\r\n[Mirror Termux terputus — jalankan lagi perintah di Termux]\r\n")
+            wasConnected = false
         }
-    }
-
-    private fun closeTerminalSession() {
-        val svc = sessions ?: return
-        val id = activeSessionId ?: return
-        runCatching {
-            svc.close(id)
-            appendTerminalText("\r\n[PTY #$id ditutup]\r\n")
-        }.onFailure { toast("Gagal menutup PTY: ${it.message}") }
-        activeSessionId = null
+        if (shownCommand != info.command) {
+            shownCommand = info.command
+            appendTerminalText(
+                "\r\n[RustPE mirror · jalankan di Termux (tanpa root, tanpa proot):]\r\n" +
+                    "${info.command}\r\n" +
+                    "[atau tekan Cmd untuk menyalin perintah / Script untuk menyalin script]\r\n"
+            )
+        }
         updateTerminalStatus()
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        toast("$label disalin")
+    }
+
+    private fun copyMirrorCommand() {
+        val info = runCatching { sessions?.mirrorStatus() }.getOrNull()
+        if (info == null) {
+            toast("Mirror belum siap")
+            return
+        }
+        copyToClipboard("Perintah Termux", info.command)
+    }
+
+    private fun copyMirrorScript() {
+        val script = runCatching { sessions?.mirrorScript() }.getOrNull()
+        if (script == null) {
+            toast("Mirror belum siap")
+            return
+        }
+        copyToClipboard("Script Termux", script)
+    }
+
+    private fun restartMirror() {
+        val svc = sessions ?: return
+        try {
+            svc.mirrorStop()
+            val info = svc.mirrorStatus()
+            wasConnected = false
+            shownCommand = ""
+            appendTerminalText("\r\n[Mirror dimulai ulang · port ${info.port}]\r\n")
+            ensureMirror()
+        } catch (e: Exception) {
+            toast("Gagal mulai ulang mirror: ${e.message}")
+        }
     }
 
     private fun sendTerminalInput() {
@@ -443,31 +439,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendTerminalText(text: String) {
-        val id = activeSessionId
-        if (id == null) {
-            toast("PTY belum siap")
+        val svc = sessions
+        if (svc == null || !runCatching { svc.mirrorStatus().connected }.getOrDefault(false)) {
+            toast("Mirror belum tersambung — jalankan perintah di Termux")
             return
         }
         try {
-            sessions?.write(id, text)
+            svc.mirrorWrite(text)
         } catch (e: Exception) {
             toast("Gagal mengirim input: ${e.message}")
         }
     }
 
     private fun pollTerminal() {
-        val id = activeSessionId ?: return
         val svc = sessions ?: return
         try {
-            val out = svc.read(id)
+            val was = wasConnected
+            val info = svc.mirrorStatus()
+            val out = svc.mirrorRead()
             if (out.isNotEmpty()) appendTerminalText(out)
-            val info = svc.status(id)
-            if (!info.running && activeSessionId == id) {
-                appendTerminalText("\r\n[PTY selesai, exit=${info.exitCode ?: "?"} — tekan New]\r\n")
-                updateTerminalStatus()
+            if (was != info.connected) {
+                ensureMirror()
             }
         } catch (e: Exception) {
-            appendTerminalText("\r\n[PTY error: ${e.message}]\r\n")
+            appendTerminalText("\r\n[Mirror error: ${e.message}]\r\n")
             mainHandler.removeCallbacks(terminalPoll)
         }
     }

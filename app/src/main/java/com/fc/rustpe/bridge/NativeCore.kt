@@ -29,7 +29,7 @@ object NativeCore {
     external fun nativeHighlight(path: String, text: String): String
     external fun nativeLanguageName(path: String): String
 
-    // M2: PTY + proot/rootfs
+    // M2: PTY fallback + mirror sesi Termux lewat socket loopback
     external fun nativePtySpawn(cwd: String, cols: Int, rows: Int): String
     external fun nativePtyWrite(id: Int, data: String): String
     external fun nativePtyRead(id: Int): String
@@ -37,10 +37,13 @@ object NativeCore {
     external fun nativePtyClose(id: Int): String
     external fun nativePtyStatus(id: Int): String
     external fun nativePtyList(): String
-    external fun nativeRootfsStatus(): String
-    external fun nativeRootfsInstallInfo(): String
-    external fun nativeRootfsVerify(archive: String): String
-    external fun nativeRootfsInstall(archive: String): String
+    external fun nativeMirrorStart(): String
+    external fun nativeMirrorStop(): String
+    external fun nativeMirrorStatus(): String
+    external fun nativeMirrorScript(): String
+    external fun nativeMirrorRead(): String
+    external fun nativeMirrorWrite(data: String): String
+    external fun nativeMirrorResize(cols: Int, rows: Int): String
 
     data class FsEntry(val path: String, val isDir: Boolean, val size: Long) {
         val name: String get() = path.substringAfterLast('/').ifEmpty { path }
@@ -57,26 +60,16 @@ object NativeCore {
         val rows: Int,
         val running: Boolean,
         val exitCode: Int?,
-        val rootfs: Boolean,
         val bytesRead: Long,
     )
 
-    data class RootfsStatus(
-        val rootfs: String,
-        val rootfsReady: Boolean,
-        val proot: String,
-        val prootReady: Boolean,
-        val useProot: Boolean,
-        val fallbackShell: String,
-    )
-
-    data class RootfsInstallInfo(
-        val url: String,
-        val sha256: String,
-        val size: Long,
-        val archive: String,
-        val rootfs: String,
-        val installed: Boolean,
+    data class MirrorInfo(
+        val port: Int,
+        val token: String,
+        val connected: Boolean,
+        val cols: Int,
+        val rows: Int,
+        val command: String,
     )
 
     class CoreException(message: String) : RuntimeException(message)
@@ -107,7 +100,6 @@ object NativeCore {
             rows = o.getInt("rows"),
             running = o.getBoolean("running"),
             exitCode = code,
-            rootfs = o.getBoolean("rootfs"),
             bytesRead = o.getLong("bytes_read"),
         )
     }
@@ -168,42 +160,34 @@ object NativeCore {
         return (0 until arr.length()).map { i -> ptyInfo(arr.getJSONObject(i)) }
     }
 
-    fun rootfsStatus(): RootfsStatus {
-        val o = unwrap(nativeRootfsStatus()) as JSONObject
-        return RootfsStatus(
-            rootfs = o.getString("rootfs"),
-            rootfsReady = o.getBoolean("rootfs_ready"),
-            proot = o.getString("proot"),
-            prootReady = o.getBoolean("proot_ready"),
-            useProot = o.getBoolean("use_proot"),
-            fallbackShell = o.getString("fallback_shell"),
+    private fun mirrorInfo(value: Any): MirrorInfo {
+        val o = value as JSONObject
+        return MirrorInfo(
+            port = o.getInt("port"),
+            token = o.getString("token"),
+            connected = o.getBoolean("connected"),
+            cols = o.getInt("cols"),
+            rows = o.getInt("rows"),
+            command = o.getString("command"),
         )
     }
 
-    fun rootfsInstallInfo(): RootfsInstallInfo {
-        val o = unwrap(nativeRootfsInstallInfo()) as JSONObject
-        return RootfsInstallInfo(
-            url = o.getString("url"),
-            sha256 = o.getString("sha256"),
-            size = o.getLong("size"),
-            archive = o.getString("archive"),
-            rootfs = o.getString("rootfs"),
-            installed = o.getBoolean("installed"),
-        )
-    }
+    fun mirrorStart(): MirrorInfo = mirrorInfo(unwrap(nativeMirrorStart()))
 
-    fun rootfsVerify(archive: String): Boolean =
-        (unwrap(nativeRootfsVerify(archive)) as JSONObject).getBoolean("verified")
+    fun mirrorStop(): Boolean =
+        (unwrap(nativeMirrorStop()) as JSONObject).getBoolean("stopped")
 
-    fun rootfsInstall(archive: String): RootfsStatus {
-        val o = unwrap(nativeRootfsInstall(archive)) as JSONObject
-        return RootfsStatus(
-            rootfs = o.getString("rootfs"),
-            rootfsReady = o.getBoolean("rootfs_ready"),
-            proot = o.getString("proot"),
-            prootReady = o.getBoolean("proot_ready"),
-            useProot = o.getBoolean("use_proot"),
-            fallbackShell = o.getString("fallback_shell"),
-        )
-    }
+    fun mirrorStatus(): MirrorInfo = mirrorInfo(unwrap(nativeMirrorStatus()))
+
+    fun mirrorScript(): String =
+        (unwrap(nativeMirrorScript()) as JSONObject).getString("script")
+
+    fun mirrorRead(): String =
+        (unwrap(nativeMirrorRead()) as JSONObject).getString("output")
+
+    fun mirrorWrite(data: String): Int =
+        (unwrap(nativeMirrorWrite(data)) as JSONObject).getInt("written")
+
+    fun mirrorResize(cols: Int, rows: Int): Boolean =
+        (unwrap(nativeMirrorResize(cols, rows)) as JSONObject).getBoolean("resized")
 }

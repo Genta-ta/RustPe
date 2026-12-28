@@ -3,25 +3,24 @@
 Implementasi ulang AndroidPE v2.0-14 sebagai aplikasi **hybrid Kotlin + Rust**:
 shell Android (UI, izin, service) + core Rust (`librustpe_core.so`) lewat JNI.
 
-Status: **M2 — explorer + editor tree-sitter + terminal PTY/proot**.
+Status: **M2 — explorer + editor tree-sitter + mirror 1 sesi live Termux**.
 
 ## Struktur
 ```
 app/src/main/java/com/fc/rustpe/   # Kotlin shell
-  bridge/NativeCore.kt             # JNI + envelope JSON + tipe FsEntry/HighlightSpan/PtySessionInfo
+  bridge/NativeCore.kt             # JNI + envelope JSON + tipe FsEntry/HighlightSpan/PtySessionInfo/MirrorInfo
   RustPEApplication.kt             # inisialisasi core saat Application.onCreate
   MainActivity.kt                  # explorer + editor + panel terminal ANSI
-  service/SessionsService.kt       # foreground service PTY + deployment proot
-  service/RootfsInstaller.kt       # instalasi otomatis Ubuntu rootfs (first run)
+  service/SessionsService.kt       # foreground service mirror Termux + PTY fallback
 app/src/main/assets/tree-sitter-queries/  # highlights.scm dari AndroidPE (7 bahasa)
-app/src/main/assets/terminal/root/        # proot + libtalloc.so.2 dari AndroidPE
+app/src/main/assets/termux/termux_mirror.py  # klien mirror sisi Termux (disajikan via loopback)
 rust/                              # Cargo workspace
   common/  config, error
   fs/      explorer (list_dir, find_files, read/write)
   editor/  Document + tree-sitter highlight (C, C++, Java, JSON, Kotlin, Python, XML)
-  terminal/ PTY (`openpty` + fork/exec), proot/rootfs, session manager
+  terminal/ mirror socket loopback + PTY (`openpty` + fork/exec) fallback
   lsp/     JSON-RPC 2.0 (M3: transport & method)
-  core/    JNI_OnLoad + register_native_methods (22 method)
+  core/    JNI_OnLoad + register_native_methods (25 method)
 scripts/build-rust.sh              # build .so → jniLibs/arm64-v8a
 scripts/copy-assets.sh             # salin aset reusable dari AndroidPE
 .github/workflows/android.yml     # build core + APK di GitHub Actions
@@ -37,32 +36,37 @@ scripts/copy-assets.sh             # salin aset reusable dari AndroidPE
 - Bridge: seluruh method M1 memakai envelope JSON `{"ok":true,"data":...}`
   sehingga error Rust ditampilkan sebagai pesan di UI, bukan crash.
 
-## Yang sudah ada di M2
-- `SessionsService` foreground service (`specialUse`): menyalin `proot` +
-  `libtalloc.so.2` dari assets ke `filesDir/usr` sekali saja.
-- **Instalasi otomatis rootfs Ubuntu arm64 saat pertama kali app dibuka**:
-  `RootfsInstaller` mengunduh arsip yang dipin dari release AndroidPE-Packages
-  (`ubuntu-arm64.tar.gz`, 29.865.086 byte, SHA-256
-  `7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048`),
-  memverifikasi ukuran + hash di Rust, lalu mengekstrak secara atomik ke
-  `filesDir/distros/rootfs` (hardlink diganti salinan karena Android menolak
-  hardlink). Progres tampil di notifikasi dan status terminal; bila gagal,
-  terminal tetap memakai Android shell dan bisa dicoba ulang lewat tombol `Term`.
-- PTY Rust memakai `openpty` + `fork`/`execve` dengan `TIOCSWINSZ` dan thread
-  pembaca output; session bisa dibuat banyak, di-resize, ditutup, dan di-poll.
-- Jika rootfs Ubuntu sudah terpasang, shell dijalankan lewat
-  `proot --rootfs=... --change-id=0:0 /usr/bin/env -i /bin/bash --login -i`
-  dengan bind `/dev`, `/proc`, `/sys`, `/apex`, `/system`, `/vendor`, `/product`,
-  `/sdcard`, dan `filesDir`. Jika belum ada, fallback ke `/system/bin/sh -i`.
-- Panel terminal di MainActivity: input via IME, tombol `Enter`/`^C`/`Tab`/`New`/`Close`,
-  perender ANSI SGR (16 warna), CR/LF/BS/TAB, dan scrollback 300 baris.
+## Yang sudah ada di M2 — Mirror 1 Sesi Termux
+- **Tanpa root, tanpa proot, tanpa chroot, tanpa menyalin filesystem Termux.**
+  Termux yang sudah terpasang tetap menjadi sumber lingkungan shell (`pkg`, `apt`,
+  `python3`, `$PREFIX`, dll.); RustPE hanya menampilkan dan mengirim input ke
+  **satu sesi live**.
+- `SessionsService` foreground service (`specialUse`) menjalankan server Rust di
+  `127.0.0.1:<port>` dengan token acak 32-hex per sesi, dua koneksi: data PTY
+  dan kontrol `RESIZE`, plus endpoint statis `GET /termux_mirror.py` untuk
+  menyajikan script klien dari assets.
+- Panel terminal menampilkan perintah siap tempel:
+  ```
+  curl -fsS http://127.0.0.1:<port>/termux_mirror.py -o $PREFIX/tmp/termux_mirror.py && python3 $PREFIX/tmp/termux_mirror.py <port> <token>
+  ```
+  dijalankan langsung di Termux sebagai user Termux. Tombol `Cmd` menyalin
+  perintah, `Script` menyalin isi script, `Reset` memulai ulang listener.
+- Script `termux_mirror.py` (Python 3 bawaan Termux) membuka `pty.fork()` dengan
+  `bash --login -i` memakai environment Termux asli, `TIOCSWINSZ`, lalu
+  menjembatannya dua arah ke socket RustPE; saat socket putus PTY ditutup
+  bersih (`SIGHUP`).
+- Handshake wajib `RUSTPE1 <token> <cols> <rows>` + `CTRL <token>`, hanya satu
+  sesi aktif, only loopback; parser ANSI/VT100 ringkas (SGR 16 warna, CR/LF/BS/TAB)
+  dipakai ulang di `MainActivity`.
+- PTY Rust lokal (`/system/bin/sh -i`) tetap tersedia sebagai fallback.
 
 ## Verifikasi
-- `cargo test --offline` di `rust/` → semua unit test lulus (termasuk 7 query
-  bawaan, uji PTY `fork`/`execve` + roundtrip input/output, verifikasi SHA-256,
-  dan ekstraksi arsip rootfs yang dipin).
-- `./scripts/build-rust.sh --offline` → `librustpe_core.so` arm64 dengan `JNI_OnLoad`
-  dan 22 method terdaftar.
+- `cargo test --offline` di `rust/` → semua unit test lulus (7 query tree-sitter,
+  uji PTY `fork`/`execve` + roundtrip input/output, serta uji mirror: script asset
+  via HTTP loopback, penolakan token salah, handshake, `RESIZE`, relay dua arah,
+  dan batas UTF-8).
+- `./scripts/build-rust.sh --offline` → `librustpe_core.so` arm64 dengan
+  `JNI_OnLoad` dan 25 method terdaftar.
 - GitHub Actions (`gradle assembleDebug`) membangun APK lengkap.
 
 ## Build
@@ -75,11 +79,11 @@ gradle assembleDebug
 ```
 
 ## Catatan keamanan
-Berbeda dari AndroidPE, `auto_update_scripts` default **false** di
-`rustpe_common::Config`; pembaruan skrip jarak jauh tidak berjalan otomatis.
-Satu-satunya unduhan otomatis adalah arsip rootfs Ubuntu yang pin URL + SHA-256
-dan diverifikasi sebelum diekstraksi; tidak ada `curl | bash` maupun eksekusi
-skrip dari remote.
+`auto_update_scripts` default **false** di `rustpe_common::Config`; tidak ada
+pembaruan skrip otomatis, unduhan otomatis, atau `curl | bash`. Script klien
+diambil dari listener loopback RustPE sendiri lalu ditulis ke `$PREFIX/tmp`
+sebelum dijalankan di Termux. Tidak ada akses root atau modifikasi filesystem
+Termux.
 
 ## Rencana berikutnya
 - M3: klien LSP (stdio/loopback) + `initialize`/`completion`/`diagnostics`

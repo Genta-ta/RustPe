@@ -44,20 +44,8 @@ impl Config {
         self.files_dir.join("home")
     }
 
-    pub fn rootfs_dir(&self) -> PathBuf {
-        self.files_dir.join("distros").join("rootfs")
-    }
-
     pub fn usr_dir(&self) -> PathBuf {
         self.files_dir.join("usr")
-    }
-
-    pub fn proot_bin(&self) -> PathBuf {
-        self.usr_dir().join("bin").join("proot")
-    }
-
-    pub fn proot_lib_dir(&self) -> PathBuf {
-        self.usr_dir().join("lib")
     }
 
     pub fn tmp_dir(&self) -> PathBuf {
@@ -90,8 +78,8 @@ mod tests {
             PathBuf::from("/data/user/0/com.fc.rustpe/files/scripts")
         );
         assert_eq!(
-            c.rootfs_dir(),
-            PathBuf::from("/data/user/0/com.fc.rustpe/files/distros/rootfs")
+            c.tmp_dir(),
+            PathBuf::from("/data/user/0/com.fc.rustpe/files/tmp")
         );
     }
 }

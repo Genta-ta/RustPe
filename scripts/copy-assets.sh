@@ -14,8 +14,6 @@ for rel in \
     "resources/assets/textmate" \
     "resources/assets/fonts" \
     "resources/assets/icons" \
-    "resources/assets/terminal/root/proot" \
-    "resources/assets/terminal/root/libtalloc.so.2" \
     "resources/assets/lsp" \
     "resources/assets/tools/aapt2" \
     "resources/assets/tooling"; do

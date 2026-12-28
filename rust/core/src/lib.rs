@@ -81,16 +81,25 @@ const METHODS: &[NativeMethod<'static>] = &[
         fn native_pty_list() -> JString,
     },
     native_method! {
-        fn native_rootfs_status() -> JString,
+        fn native_mirror_start() -> JString,
     },
     native_method! {
-        fn native_rootfs_install_info() -> JString,
+        fn native_mirror_stop() -> JString,
     },
     native_method! {
-        fn native_rootfs_verify(archive: JString) -> JString,
+        fn native_mirror_status() -> JString,
     },
     native_method! {
-        fn native_rootfs_install(archive: JString) -> JString,
+        fn native_mirror_script() -> JString,
+    },
+    native_method! {
+        fn native_mirror_read() -> JString,
+    },
+    native_method! {
+        fn native_mirror_write(data: JString) -> JString,
+    },
+    native_method! {
+        fn native_mirror_resize(cols: jint, rows: jint) -> JString,
     },
 ];
 
@@ -137,10 +146,8 @@ fn native_init<'local>(
             let _ = std::fs::create_dir_all(cfg.home_dir());
             let _ = std::fs::create_dir_all(cfg.tmp_dir());
             let _ = std::fs::create_dir_all(cfg.usr_dir().join("bin"));
-            let _ = std::fs::create_dir_all(cfg.proot_lib_dir());
             let _ = rustpe_fs::list_dir(&cfg.files_dir);
             let _ = rustpe_editor::EditorEngine::open(None, "");
-            let _ = rustpe_terminal::rootfs_status(cfg);
             let _ = rustpe_lsp::request(1, "initialize", None);
             let mut ready = READY.lock().unwrap();
             *ready = true;
@@ -342,42 +349,68 @@ fn native_pty_list<'local>(
     JString::from_str(env, &envelope(result))
 }
 
-fn native_rootfs_status<'local>(
+fn native_mirror_start<'local>(
     env: &mut Env<'local>,
     _this: JObject<'local>,
 ) -> jni::errors::Result<JString<'local>> {
-    let result = config().map(|cfg| rustpe_terminal::rootfs_status(cfg));
+    let result = rustpe_terminal::mirror::start();
     JString::from_str(env, &envelope(result))
 }
 
-fn native_rootfs_install_info<'local>(
+fn native_mirror_stop<'local>(
     env: &mut Env<'local>,
     _this: JObject<'local>,
 ) -> jni::errors::Result<JString<'local>> {
-    let result = config().map(|cfg| rustpe_terminal::install_info(cfg));
+    rustpe_terminal::mirror::stop();
+    JString::from_str(env, &ok_json(json!({ "stopped": true })))
+}
+
+fn native_mirror_status<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::mirror::status();
     JString::from_str(env, &envelope(result))
 }
 
-fn native_rootfs_verify<'local>(
+fn native_mirror_script<'local>(
     env: &mut Env<'local>,
     _this: JObject<'local>,
-    archive: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
-    let archive = archive.try_to_string(env)?;
-    let result = rustpe_terminal::verify_archive(Path::new(&archive))
-        .map(|()| json!({ "verified": true, "sha256": rustpe_terminal::UBUNTU_ROOTFS_SHA256 }));
+    JString::from_str(
+        env,
+        &ok_json(json!({ "script": rustpe_terminal::mirror::script() })),
+    )
+}
+
+fn native_mirror_read<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::mirror::take_output()
+        .map(|output| json!({ "output": output }));
     JString::from_str(env, &envelope(result))
 }
 
-fn native_rootfs_install<'local>(
+fn native_mirror_write<'local>(
     env: &mut Env<'local>,
     _this: JObject<'local>,
-    archive: JString<'local>,
+    data: JString<'local>,
 ) -> jni::errors::Result<JString<'local>> {
-    let archive = archive.try_to_string(env)?;
-    let result = config().and_then(|cfg| {
-        rustpe_terminal::install_rootfs(cfg, Path::new(&archive))
-    });
+    let data = data.try_to_string(env)?;
+    let result = rustpe_terminal::mirror::write(&data)
+        .map(|written| json!({ "written": written }));
+    JString::from_str(env, &envelope(result))
+}
+
+fn native_mirror_resize<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    cols: jint,
+    rows: jint,
+) -> jni::errors::Result<JString<'local>> {
+    let result = rustpe_terminal::mirror::resize(dim(cols), dim(rows))
+        .map(|()| json!({ "resized": true }));
     JString::from_str(env, &envelope(result))
 }
 

@@ -7,22 +7,21 @@ import android.app.Service
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.fc.rustpe.bridge.NativeCore
-import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * M2: foreground service yang menyiapkan aset `proot`, menjalankan session
- * PTY di `librustpe_core.so`, dan tetap hidup saat Activity ditutup.
+ * M2: foreground service yang menjalankan jembatan socket loopback ke satu
+ * sesi live Termux (`mirror`) dan tetap hidup saat Activity ditutup.
+ * Tidak memakai proot, root, atau menyalin filesystem Termux.
  */
 class SessionsService : Service() {
     private val binder = LocalBinder()
     private val channelId = "rustpe_sessions"
-    private var ready = false
-    val rootfsInstaller = RootfsInstaller()
+    private var mirrorStarted = false
 
     inner class LocalBinder : Binder() {
         fun getService(): SessionsService = this@SessionsService
@@ -35,12 +34,10 @@ class SessionsService : Service() {
             "RustPE Sessions",
             NotificationManager.IMPORTANCE_LOW,
         )
-        channel.description = "Terminal sessions RustPE"
+        channel.description = "Mirror sesi Termux RustPE"
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        startForeground(1, notification())
-        prepareAssets()
-        rootfsInstaller.listener = { state -> updateNotification(state.message) }
-        rootfsInstaller.ensureInstalled()
+        startForeground(1, notification("Menyiapkan mirror Termux..."))
+        Thread({ startMirror() }, "rustpe-mirror-start").start()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -51,13 +48,14 @@ class SessionsService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { NativeCore.mirrorStop() }
         for (s in runCatching { NativeCore.ptyList() }.getOrDefault(emptyList())) {
             runCatching { NativeCore.ptyClose(s.id) }
         }
         super.onDestroy()
     }
 
-    private fun notification(text: String = "Terminal session aktif"): Notification =
+    private fun notification(text: String): Notification =
         NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("RustPE")
@@ -65,52 +63,43 @@ class SessionsService : Service() {
             .setOngoing(true)
             .build()
 
-    private fun updateNotification(text: String? = null) {
-        val msg = text ?: when (rootfsInstaller.state.status) {
-            RootfsInstaller.Status.READY -> "Ubuntu rootfs siap"
-            RootfsInstaller.Status.DOWNLOADING,
-            RootfsInstaller.Status.VERIFYING,
-            RootfsInstaller.Status.EXTRACTING -> rootfsInstaller.state.message
-            RootfsInstaller.Status.FAILED -> "rootfs gagal, memakai Android shell"
-            else -> "Terminal session aktif"
-        }
-        getSystemService(NotificationManager::class.java).notify(1, notification(msg))
+    private fun updateNotification() {
+        val text = runCatching { mirrorStatus() }.getOrNull()?.let { info ->
+            if (info.connected) "Mirror Termux aktif (1 sesi)" else "Menunggu Termux · port ${info.port}"
+        } ?: "Mirror Termux belum siap"
+        getSystemService(NotificationManager::class.java).notify(1, notification(text))
     }
 
-    /** Salin `proot` + `libtalloc.so.2` dari APK ke `filesDir/usr` sekali saja. */
-    private fun prepareAssets() {
-        if (ready) return
-        val bin = File(filesDir, "usr/bin")
-        val lib = File(filesDir, "usr/lib")
-        bin.mkdirs()
-        lib.mkdirs()
-        copyAssetIfNeeded("terminal/root/proot", File(bin, "proot"), executable = true)
-        copyAssetIfNeeded("terminal/root/libtalloc.so.2", File(lib, "libtalloc.so.2"), executable = false)
-        ready = true
+    @Synchronized
+    fun startMirror(): NativeCore.MirrorInfo {
+        if (mirrorStarted) return NativeCore.mirrorStatus()
+        val info = NativeCore.mirrorStart()
+        mirrorStarted = true
+        Log.i(TAG, "mirror listener 127.0.0.1:${info.port} token=${info.token}")
+        updateNotification()
+        return info
     }
 
-    private fun copyAssetIfNeeded(asset: String, target: File, executable: Boolean) {
-        if (target.isFile && target.length() > 0) {
-            if (executable) target.setExecutable(true)
-            return
-        }
-        assets.open(asset).use { input ->
-            FileOutputStream(target).use { output ->
-                input.copyTo(output)
-            }
-        }
-        if (executable) target.setExecutable(true)
+    fun mirrorStatus(): NativeCore.MirrorInfo =
+        if (mirrorStarted) NativeCore.mirrorStatus() else startMirror()
+
+    fun mirrorScript(): String = NativeCore.mirrorScript()
+
+    fun mirrorRead(): String = NativeCore.mirrorRead()
+
+    fun mirrorWrite(data: String): Int = NativeCore.mirrorWrite(data)
+
+    fun mirrorResize(cols: Int, rows: Int): Boolean = NativeCore.mirrorResize(cols, rows)
+
+    fun mirrorStop(): Boolean {
+        val ok = NativeCore.mirrorStop()
+        mirrorStarted = false
+        updateNotification()
+        return ok
     }
 
-    fun rootfsStatus(): NativeCore.RootfsStatus = NativeCore.rootfsStatus()
-
-    fun installState(): RootfsInstaller.State = rootfsInstaller.state
-
-    fun retryRootfsInstall() = rootfsInstaller.retry()
-
+    // PTY fallback (/system/bin/sh) tetap tersedia untuk pengujian dan penggunaan lokal.
     fun createSession(cwd: String, cols: Int = 80, rows: Int = 24): NativeCore.PtySessionInfo {
-        prepareAssets()
-        // fork/exec dijalankan di thread khusus agar tidak memblokir main thread.
         val result = arrayOf<NativeCore.PtySessionInfo?>(null)
         val failure = arrayOf<Throwable?>(null)
         val latch = CountDownLatch(1)
@@ -127,9 +116,7 @@ class SessionsService : Service() {
             throw IllegalStateException("PTY spawn timeout")
         }
         failure[0]?.let { throw it }
-        val info = result[0] ?: throw IllegalStateException("PTY spawn gagal")
-        updateNotification()
-        return info
+        return result[0] ?: throw IllegalStateException("PTY spawn gagal")
     }
 
     fun write(id: Int, data: String): Int = NativeCore.ptyWrite(id, data)
@@ -143,9 +130,9 @@ class SessionsService : Service() {
 
     fun list(): List<NativeCore.PtySessionInfo> = NativeCore.ptyList()
 
-    fun close(id: Int): NativeCore.PtySessionInfo {
-        val info = NativeCore.ptyClose(id)
-        updateNotification()
-        return info
+    fun close(id: Int): NativeCore.PtySessionInfo = NativeCore.ptyClose(id)
+
+    companion object {
+        private const val TAG = "RustPE-Mirror"
     }
 }
