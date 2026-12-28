@@ -507,6 +507,7 @@ mod tests {
             .arg(st.port.to_string())
             .arg(&st.token)
             .env("PATH", format!("{prefix}/bin:/system/bin"))
+            .env("SHELL", "/system/bin/sh")
             .env("PREFIX", prefix)
             .env("HOME", "/data/data/com.termux/files/home")
             .spawn()

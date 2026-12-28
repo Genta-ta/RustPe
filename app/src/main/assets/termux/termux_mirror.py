@@ -72,9 +72,11 @@ def main():
 
     env = dict(os.environ)
     prefix = env.get("PREFIX", "")
-    shell = env.get("SHELL") or os.path.join(prefix, "bin", "bash")
+    # Selalu pakai bash Termux bila tersedia; $SHELL bisa menunjuk /system/bin/sh
+    # bila script dijalankan di luar sesi terminal Termux.
+    shell = os.path.join(prefix, "bin", "bash") if prefix else ""
     if not os.path.isfile(shell):
-        shell = "/system/bin/sh"
+        shell = env.get("SHELL") or "/system/bin/sh"
     home = env.get("HOME", "/")
     env["TERM"] = env.get("TERM") or "xterm-256color"
 
